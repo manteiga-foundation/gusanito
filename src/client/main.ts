@@ -9,6 +9,9 @@ import { leadText, standings } from "./standings.ts";
 import { CHARGE_MS, Director, chargePower, charges } from "./director.ts";
 import { soundsFor } from "./sounds.ts";
 import { readStick } from "./stick.ts";
+import { Phone, type Mode } from "./phone.ts";
+
+declare const PHONE: boolean;
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -16,6 +19,7 @@ interface Session {
   code: string;
   token: string;
   seat: Seat;
+  created?: boolean;
 }
 
 const SESSION_KEY = "wriggle.session";
@@ -47,7 +51,9 @@ class App {
   private pointers = new Map<number, { x: number; y: number }>();
   private pinch: { d: number; mx: number; my: number } | null = null;
   private keys = new Set<string>();
-  private charge: number | null = null;
+  private charge: { since: number; phone: boolean } | null = null;
+  private phone?: Phone;
+  private stopOnRejoin = false;
   private wakeLock: { release(): Promise<void> } | null = null;
   private frozen = false;
   private lastLeader: Seat | null | undefined = undefined;
@@ -71,6 +77,7 @@ class App {
     this.bindHud();
     this.bindCanvas();
     this.bindKeys();
+    if (PHONE && location.hostname === "127.0.0.1" && !matchMedia("(pointer: coarse)").matches) this.bindPhone(Phone);
     window.addEventListener("resize", () => this.r.resize());
     this.net.connect();
     let last = performance.now();
@@ -116,6 +123,8 @@ class App {
 
   private onStatus(ok: boolean): void {
     $("#conn").hidden = ok || (!this.inMatch && !this.lobby);
+    if (!ok && (this.inMatch || this.lobby)) this.phone?.show("Reconnecting");
+    if (ok && !this.session && !this.invited) this.phone?.show("Create match");
   }
 
   private sendWanted(): void {
@@ -127,14 +136,24 @@ class App {
 
   private onMessage(m: ServerMsg): void {
     switch (m.t) {
-      case "joined":
+      case "joined": {
+        // The creator can pair again after a refresh. A vacant first seat is not enough.
+        const created = PHONE && this.phone && m.seat === 0 &&
+          (this.wantsJoin?.kind === "create" || (this.session?.created && this.session.token === m.token));
+        if (created && this.invited) this.phone?.show("Create match");
+        if (!created) this.phone?.hide();
         this.wantsJoin = null;
+        if (this.stopOnRejoin) {
+          this.net.send({ t: "move", dir: 0 });
+          this.stopOnRejoin = false;
+        }
         this.lobbySeat = m.seat;
-        this.saveSession({ code: m.code, token: m.token, seat: m.seat });
+        this.saveSession({ code: m.code, token: m.token, seat: m.seat, ...(created && { created }) });
         history.replaceState(null, "", `/?room=${m.code}`);
         $("#room-code").textContent = m.code;
         if (!this.inMatch) this.show("lobby");
         break;
+      }
       case "lobby":
         this.lobby = { players: m.players, wins: m.wins, playing: m.playing };
         this.renderLobby();
@@ -162,10 +181,13 @@ class App {
           this.setInvited(null);
           history.replaceState(null, "", "/");
         }
+        this.phone?.close();
         this.show("home");
+        this.phone?.show("Create match");
         break;
       }
     }
+    if (this.phone && (m.t === "lobby" || m.t === "start" || m.t === "state")) this.syncPhone();
   }
 
   // ---------- screens ----------
@@ -188,6 +210,7 @@ class App {
     });
     $("#create-instead").addEventListener("click", () => {
       this.setInvited(null);
+      this.phone?.show("Create match");
       history.replaceState(null, "", "/");
     });
     code.addEventListener("input", () => (code.value = code.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4)));
@@ -268,6 +291,7 @@ class App {
       setTimeout(() => (btn.textContent = "Copy"), 1800);
     });
     $("#leave").addEventListener("click", () => {
+      this.phone?.close();
       this.net.send({ t: "leave" });
       this.saveSession(null);
       this.lobby = null;
@@ -277,6 +301,7 @@ class App {
       history.replaceState(null, "", "/");
       this.r.setTerrain(Terrain.generate(2024));
       this.show("home");
+      this.phone?.show("Create match");
     });
   }
 
@@ -453,6 +478,7 @@ class App {
       const timeUp = s.clock <= 0;
       setTimeout(() => {
         $("#banner").hidden = false;
+        if (this.phone) this.syncPhone();
         $("#banner-title").textContent = s.winner === -1 ? "A draw" : s.winner === this.seat ? "You win" : `${this.names[s.winner as Seat]} wins`;
         $("#banner-sub").textContent = timeUp ? "Decided on health at the final whistle" : "Last team standing";
       }, 1200);
@@ -592,6 +618,7 @@ class App {
       this.wakeLock?.release().catch(() => {});
       this.show("lobby");
       if (this.lobby) this.renderLobby();
+      if (this.phone) this.syncPhone();
     });
     for (const sel of ["#hud", "#lobby"]) $(sel).addEventListener("contextmenu", (e) => e.preventDefault());
   }
@@ -651,9 +678,9 @@ class App {
     return !!s && s.phase === "play" && this.canAct(s) && this.mySeat(s).reload <= 0;
   }
 
-  private startCharge(): void {
+  private startCharge(phone = false): void {
     if (!this.ready() || this.charge !== null) return;
-    this.charge = performance.now();
+    this.charge = { since: performance.now(), phone };
     $("#tray").hidden = true;
     const fire = $("#fire");
     fire.classList.remove("launch");
@@ -664,17 +691,18 @@ class App {
   private chargeLevel(): number {
     if (this.charge === null) return 0;
     const w = this.cur ? this.mySeat(this.cur.s).weapon : "rocket";
-    return charges(w) ? chargePower(performance.now() - this.charge) : 1;
+    return charges(w) ? chargePower(performance.now() - this.charge.since) : 1;
   }
 
-  private releaseCharge(): void {
-    if (this.charge === null) return;
+  private releaseCharge(phone = false): void {
+    if (this.charge?.phone !== phone) return;
     const power = this.chargeLevel();
     this.charge = null;
     this.fire(power);
   }
 
-  private cancelCharge(): void {
+  private cancelCharge(phone = false): void {
+    if (this.charge?.phone !== phone) return;
     this.charge = null;
     const fire = $("#fire");
     fire.classList.remove("charging");
@@ -801,10 +829,67 @@ class App {
     );
   }
 
+  private nextWorm(): void {
+    const s = this.cur?.s;
+    if (s && this.seat !== null) {
+      const mine = s.worms.filter((w) => w.team === this.seat && w.alive);
+      const at = mine.findIndex((w) => w.id === s.seats[this.seat!].active);
+      const next = mine[(at + 1) % mine.length];
+      if (next) this.net.send({ t: "select", id: next.id });
+    }
+  }
+
+  private bindPhone(Controller: typeof Phone): void {
+    if (!PHONE) return;
+    this.phone = new Controller({
+      menu: (mode) => {
+        if (mode === "Create match" && !this.wantsJoin && !this.invited) $("#create").click();
+        else if (mode === "Back to lobby") $("#rematch").click();
+        else if (mode === "Ready" || mode === "Cancel ready" || mode === "Ready for a rematch") $("#ready").click();
+      },
+      move: (dir) => {
+        if (!this.net.connected) this.stopOnRejoin = true;
+        else this.net.send({ t: "move", dir });
+      },
+      jump: () => this.net.send({ t: "jump" }),
+      aim: (angle) => {
+        if (angle !== undefined) this.myAim = angle;
+        this.sendAim(angle === undefined);
+        $("#aim-hint").hidden = true;
+      },
+      worm: () => this.nextWorm(),
+      weapon: () => {
+        const me = this.mySeat(this.cur!.s);
+        const i = WEAPON_ORDER.indexOf(me.weapon);
+        const next = WEAPON_ORDER.slice(i + 1).concat(WEAPON_ORDER).find((w) => me.ammo[w] !== 0);
+        if (next) this.chooseWeapon(next);
+      },
+      charge: () => this.startCharge(true),
+      release: () => this.releaseCharge(true),
+      cancel: () => this.cancelCharge(true),
+    });
+    if (this.invited) this.phone.hide();
+  }
+
+  private syncPhone(): void {
+    if (!PHONE || !this.phone || this.lobbySeat !== 0 || !this.lobby?.players[0]) return;
+    const me = this.lobby.players[0];
+    const s = this.cur?.s;
+    let mode: Mode;
+    if (!this.net.connected) mode = "Reconnecting";
+    else if (!this.inMatch) mode = me.ready ? "Cancel ready" : this.lobby.wins.some((w) => w) ? "Ready for a rematch" : "Ready";
+    else if (!$("#banner").hidden) mode = "Back to lobby";
+    else if (s?.phase === "over") mode = "Match over";
+    else if (!$("#paused").hidden) mode = "Paused";
+    else if (!s || s.phase === "countdown") mode = "Starting";
+    else mode = this.canAct(s) ? "Play" : "Watching";
+    this.phone.show(mode, me.color, mode === "Play" ? this.mySeat(s!).weapon : undefined);
+  }
+
   private bindKeys(): void {
     const aimKeys = ["ArrowUp", "KeyW", "ArrowDown", "KeyS"];
     window.addEventListener("keydown", (e) => {
-      if (!this.inMatch || (e.target as HTMLElement).tagName === "INPUT") return;
+      if (!this.inMatch || this.phone?.blocking || (e.target as HTMLElement).tagName === "INPUT") return;
       if (this.keys.has(e.code) && !aimKeys.includes(e.code)) return;
       this.keys.add(e.code);
       const left = e.code === "ArrowLeft" || e.code === "KeyA";
@@ -821,13 +906,7 @@ class App {
       else if (e.code === "Tab") {
         // Tab: control my next living worm
         e.preventDefault();
-        const s = this.cur?.s;
-        if (s && this.seat !== null) {
-          const mine = s.worms.filter((w) => w.team === this.seat && w.alive);
-          const at = mine.findIndex((w) => w.id === s.seats[this.seat!].active);
-          const next = mine[(at + 1) % mine.length];
-          if (next) this.net.send({ t: "select", id: next.id });
-        }
+        this.nextWorm();
       }
       if (e.code === "Space" || e.code.startsWith("Arrow")) e.preventDefault();
     });
@@ -885,6 +964,7 @@ class App {
 
   private demoT = 0;
   private frame(dt: number): void {
+    this.phone?.check();
     const v = this.viewNow();
     if (v) {
       // my shot while it flies, its blast for a moment, then my next worm
@@ -895,8 +975,8 @@ class App {
         const fire = $("#fire");
         fire.style.setProperty("--charge", c.toFixed(3));
         fire.style.setProperty("--heat", `hsl(${Math.round(48 - 46 * c)} 100% ${Math.round(62 - 8 * c)}%)`);
-        if (!this.ready()) this.cancelCharge();
-        else if (c >= 1 && performance.now() - this.charge >= CHARGE_MS + 120) this.releaseCharge();
+        if (!this.ready()) this.cancelCharge(this.charge.phone);
+        else if (c >= 1 && performance.now() - this.charge.since >= CHARGE_MS + 120) this.releaseCharge(this.charge.phone);
       }
       this.r.draw(dt, v, v.snap.wells, v.snap.waterY);
     } else {

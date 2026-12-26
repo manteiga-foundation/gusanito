@@ -7,7 +7,8 @@
   "license": "MIT",
   "scripts": {
     "dev": "bun run build && bun --watch src/server/main.ts",
-    "build": "bun build src/client/main.ts --outdir dist --minify --sourcemap=linked --target browser && cp public/* dist/ && cp install.sh dist/",
+    "build": "bun build src/client/main.ts --define PHONE=false --outdir dist --minify --sourcemap=linked --target browser && cp public/* dist/ && cp install.sh dist/",
+    "build:phone": "bun build src/client/main.ts --define PHONE=true --outdir dist-phone --target browser --minify && cp public/* dist-phone/ && bun build \"$CONTROLLER_SDK/src/relay-host.mjs\" --target browser --minify --outfile dist-phone/relay-host.js && cp \"$CONTROLLER_SDK/LICENSE.md\" dist-phone/controller-license.txt",
     "start": "bun src/server/main.ts",
     "check": "tsc --noEmit",
     "test": "bun test test/unit --timeout 60000",
