@@ -164,6 +164,55 @@ bun run deploy               # deploys to Fly.io
 
 </details>
 
+### Use a separate phone controller on a LAN
+
+The optional build lets Player One keep the field on a laptop or TV and use a phone for controls.
+It needs a source checkout, Bun, Node 22 or later and a trusted private network. The usual build,
+installer and public site do not enable it. Touch-first browsers keep the regular mobile layout.
+A match still needs at least two players.
+
+Check out the [Controller+ SDK](https://github.com/controller-plus/sdk) at v0.40.5 in a separate
+directory. From the game directory, prepare the optional build and start Gusanito:
+
+```sh
+bun install --frozen-lockfile --ignore-scripts
+export CONTROLLER_SDK=/absolute/path/to/sdk
+test "$(git -C "$CONTROLLER_SDK" rev-parse HEAD)" = 35e3a4132e9a8eced61333e1b179463ba9e55c09 || exit 1
+(cd "$CONTROLLER_SDK" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
+bun run build:phone
+STATIC_DIR=dist-phone bun run start
+```
+
+In another terminal in the game directory, set the same `CONTROLLER_SDK` and run
+`node phone/host.mjs 192.168.1.20`, substituting this computer's private Wi-Fi IPv4 address.
+Use `127.0.0.1` instead for a same-computer test. If you set `PORT`, use the same value for both.
+
+1. On the computer open `http://127.0.0.1:8080`, enter a name, choose **Phone controller** and
+   **Connect phone**. Keep the QR private. Anyone who scans first can operate your player.
+2. Scan with the phone camera on the same Wi-Fi and open the link in the browser. No app or
+   account is needed. Tap **Create match**. Friends open the game's Wi-Fi address and type the
+   four-letter match code. The host's loopback link only works on that computer.
+3. Choose your colour on the computer. Tap **Ready** on the phone. Push Walk sideways or up
+   to jump. Point Aim, tap **Next worm** or cycle **Weapon**. Hold **Fire** and release to shoot,
+   or hold to full power. Slide off before full power to cancel. After a round, return to the lobby
+   and ready up again. Keep the game focused.
+4. If the phone drops, return to its tab within five minutes. To replace it, disconnect from the
+   computer's phone button and pair again. Stop the Node process and run the ordinary build and
+   server to disable the option.
+
+With the helper stopped, run the opt-in browser test from the game directory after building:
+`CHROME_PATH=/usr/bin/chromium bun test test/phone --timeout 60000`. Use the path to your
+sandboxed Chromium and keep `CONTROLLER_SDK` set. The test uses loopback only.
+
+Only Connect loads the local SDK bundle and asks the loopback helper on port 49511 to open a
+one-phone relay. The QR opens its browser controls on a temporary port on the chosen interface.
+HTTP and WebSockets are unencrypted. The SDK relays controls and the player's label, colour,
+control screen and weapon. The match link, session, names, scores and world stay out of it.
+The phone tab keeps its local invitation and resume ticket in session storage until disconnect.
+No hosted relay or analytics service is used. Keep the SDK and its licence together. The
+[SDK Integration License](https://github.com/controller-plus/sdk/blob/35e3a4132e9a8eced61333e1b179463ba9e55c09/LICENSE.md)
+covers the SDK bundle (`dist-phone/controller-license.txt`), separately from Gusanito's MIT licence.
+
 ### Deploying a public server
 
 The live game runs on [Fly.io](https://fly.io) (`fly.toml`, `Dockerfile`). Rooms live in memory,

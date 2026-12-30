@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Gusanito · Phone controller</title>
+<link rel="license" href="/controller-license.txt">
+<link rel="stylesheet" href="/pad.css">
+</head>
+<body>
+<header><strong>Gusanito</strong><span id="player"></span><button id="leave">Disconnect</button></header>
+<section id="lobby">
+  <h2 id="status" role="status">Connecting…</h2>
+  <button id="menu" hidden></button>
+  <p id="hint"></p>
+</section>
+<section id="play" hidden>
+  <div><div id="walk" class="pad"><b>Walk</b></div><small>Push up to jump</small></div>
+  <nav>
+    <button id="worm">Next worm</button>
+    <button id="weapon">Weapon</button>
+    <button id="fire">Fire</button>
+    <small>Hold for power<br>Slide off to cancel</small>
+  </nav>
+  <div><div id="aim" class="pad"><b>Aim</b></div><small>Point at your target</small></div>
+</section>
+<script type="module" src="/pad.js"></script>
+</body>
+</html>
